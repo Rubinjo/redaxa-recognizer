@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Entity inspector · Redaxa Recognizer</title>
+  <link rel="icon" href="/static/mark.svg">
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <svg class="sprite" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <symbol id="external" viewBox="0 0 24 24"><path d="M14 4h6v6m0-6L10 14m0-9H5a1 1 0 0 0-1 1v13a1 1 0 0 0 1 1h13a1 1 0 0 0 1-1v-5"/></symbol>
+    <symbol id="sample" viewBox="0 0 24 24"><path d="M13 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V10zM13 3v7h7M8 14h8m-8 3h5"/></symbol>
+    <symbol id="upload" viewBox="0 0 24 24"><path d="M12 16V3m-5 5 5-5 5 5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/></symbol>
+    <symbol id="scan" viewBox="0 0 24 24"><path d="M3 8V5a2 2 0 0 1 2-2h3m8 0h3a2 2 0 0 1 2 2v3M3 16v3a2 2 0 0 0 2 2h3m8 0h3a2 2 0 0 0 2-2v-3M3 12h18"/></symbol>
+    <symbol id="copy-icon" viewBox="0 0 24 24"><rect x="8" y="8" width="13" height="13" rx="2"/><path d="M15 5V4a1 1 0 0 0-1-1H5a2 2 0 0 0-2 2v9a1 1 0 0 0 1 1h1"/></symbol>
+    <symbol id="shield" viewBox="0 0 24 24"><path d="M12 2 4 5v6c0 5 4 9 8 11 4-2 8-6 8-11V5zM8 12l3 3 5-6"/></symbol>
+    <symbol id="clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
+  </svg>
+  <header>
+    <div class="wrap bar">
+      <div class="brand"><img src="/static/mark.svg" alt="" width="31" height="31">Redaxa<span>Recognizer</span></div>
+      <div class="tools"><span class="local"><i></i>Local inspector</span>
+        <a href="/docs" target="_blank" rel="noopener noreferrer">API docs <svg><use href="#external"/></svg></a>
+      </div>
+    </div>
+  </header>
+  <main class="wrap">
+    <div class="titlebar">
+      <h1>Entity inspector</h1>
+      <div id="engine">Connecting…</div>
+    </div>
+    <p id="error" role="alert" hidden></p>
+    <div class="workspace">
+      <section class="panel input-panel">
+        <div class="heading">
+          <h2><label for="text">Input text</label></h2>
+          <div class="tools">
+            <button id="sample-button"><svg><use href="#sample"/></svg>Example</button>
+            <button id="open"><svg><use href="#upload"/></svg>Open file</button>
+            <input id="file" type="file" accept=".txt,.md,.markdown,text/plain,text/markdown" hidden>
+          </div>
+        </div>
+        <textarea id="text" rows="5" spellcheck="false" autocomplete="off" autocapitalize="off"
+          placeholder="Paste text or Markdown, or open a .txt or .md file…"></textarea>
+        <div class="footer">
+          <div class="tools"><span id="length"></span><button id="clear">Clear</button></div>
+          <button id="analyze" class="primary" disabled title="Ctrl or ⌘ + Enter">
+            <svg><use href="#scan"/></svg><span>Analyze text</span>
+          </button>
+        </div>
+      </section>
+      <section class="panel highlighted-panel">
+        <div class="heading">
+          <h2>Highlighted text</h2>
+          <div class="legend"><span class="model">Model</span><span class="regex">Regex</span></div>
+        </div>
+        <div class="document" id="highlighted"></div>
+      </section>
+      <section class="panel output-panel">
+        <div class="heading">
+          <h2>Masked output</h2>
+          <div class="tools">
+            <select id="strategy" aria-label="Masking strategy">
+              <option value="label">Entity labels</option>
+              <option value="redact">Redacted</option>
+              <option value="numbered">Numbered</option>
+            </select>
+            <button id="copy" disabled><svg><use href="#copy-icon"/></svg><span>Copy</span></button>
+          </div>
+        </div>
+        <div class="document" id="masked"></div>
+      </section>
+      <section class="panel results" aria-label="Detected entities">
+        <div class="heading">
+          <h2>Detected entities <span id="count">0</span></h2>
+          <div id="duration" hidden><svg><use href="#clock"/></svg><span></span></div>
+        </div>
+        <div class="filters">
+          <div id="sources" role="group" aria-label="Filter by source">
+            <button data-source="all" aria-pressed="true">All <span></span></button>
+            <button data-source="model" aria-pressed="false">Model <span></span></button>
+            <button data-source="regex" aria-pressed="false">Regex <span></span></button>
+          </div>
+          <select id="labels" aria-label="Filter by entity type"><option value="">All types</option></select>
+        </div>
+        <div class="columns"><span>Entity</span><span>Source</span><span>Confidence</span></div>
+        <div id="rows"></div>
+        <div id="empty" role="status"></div>
+        <div class="note">Select a row or highlight to inspect its offsets. Regex matches have no confidence score.</div>
+      </section>
+    </div>
+    <p class="privacy"><svg><use href="#shield"/></svg>Processed locally. Review the masked text before sharing.</p>
+    <div id="status" role="status" class="sr-only"></div>
+  </main>
+  <script type="module" src="/static/app.mjs"></script>
+</body>
+</html>
