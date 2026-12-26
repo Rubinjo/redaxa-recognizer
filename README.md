@@ -211,3 +211,12 @@ For a new detector, implement `detect(text) -> Iterable[Entity]` and pass it via
 substituting another backend. Keep model-specific regression cases separate
 from deterministic rule and policy tests so revisions can be evaluated against
 the same input spans.
+
+### Selecting classes
+
+Pass an optional nonempty JSON array of normalized labels as
+`entities` to either text endpoint.
+For example, `{"text":"a@b.nl","entities":["EMAIL"]}`. This filters findings before
+masking, preserves server exclusions and leaves all unselected classes visible.
+Labels are case-sensitive. A typo can leave sensitive data exposed. Omit the
+field to use every detector. The filter does not reduce model execution time.

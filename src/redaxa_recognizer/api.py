@@ -9,8 +9,8 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
-from .entities import Entity
-from .masking import Strategy
+from .entities import Entity, Name
+from .masking import Strategy, mask
 from .pipeline import Recognizer, Settings
 
 MAX_TEXT_LENGTH = 250_000
@@ -19,6 +19,7 @@ MAX_TEXT_LENGTH = 250_000
 class TextRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     text: str = Field(max_length=MAX_TEXT_LENGTH, repr=False)
+    entities: frozenset[Name] | None = Field(default=None, min_length=1, max_length=128)
 
 
 class MaskRequest(TextRequest):
@@ -49,6 +50,12 @@ def create_app(recognizer: Recognizer | None = None) -> FastAPI:
         # FastAPI's default validation response includes the rejected input.
         return JSONResponse({"detail": "invalid_request"}, status_code=422)
 
+    def selected(body: TextRequest) -> list[Entity]:
+        matches = recognizer.detect(body.text)
+        if body.entities is None:
+            return matches
+        return [match for match in matches if match.label in body.entities]
+
     @app.get("/health")
     def health() -> dict[str, Literal["ok"]]:
         return {"status": "ok"}
@@ -57,7 +64,7 @@ def create_app(recognizer: Recognizer | None = None) -> FastAPI:
     def detect(body: TextRequest, response: Response) -> DetectionResult:
         response.headers["Cache-Control"] = "no-store"
         try:
-            return DetectionResult(entities=recognizer.detect(body.text))
+            return DetectionResult(entities=selected(body))
         except Exception:  # noqa: BLE001 - detector errors can contain the original text
             raise HTTPException(503, "recognition_failed") from None
 
@@ -68,7 +75,7 @@ def create_app(recognizer: Recognizer | None = None) -> FastAPI:
         if body.strategy:
             policy = policy.model_copy(update={"strategy": body.strategy})
         try:
-            return MaskResult(text=recognizer.sanitize(body.text, policy))
+            return MaskResult(text=mask(body.text, selected(body), policy))
         except Exception:  # noqa: BLE001 - never echo or log raw input on failure
             raise HTTPException(503, "masking_failed") from None
 
