@@ -1,0 +1,14 @@
+services:
+  recognizer:
+    build: .
+    ports:
+      - "127.0.0.1:8001:8001"
+    environment:
+      REDAXA_CONFIG: ${REDAXA_CONFIG:-}
+      HF_HUB_OFFLINE: ${HF_HUB_OFFLINE:-0}
+    volumes:
+      - hf-cache:/home/redaxa/.cache/huggingface
+
+volumes:
+  hf-cache:
+    name: redaxa-hf

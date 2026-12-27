@@ -4,64 +4,45 @@ Recognize sensitive spans in plain text or raw Markdown, then optionally mask th
 The same Python engine powers the FastAPI service and in-process callers. Inference
 runs locally. There are no storage, queue, PDF, telemetry or LLM service dependencies.
 
-## Run locally
+## Run locally with Compose
 
-Use Python 3.12 and uv. From the repository root, start a single worker on port
-8001 so Document Processing can continue using port 8000.
-
-```sh
-uv run --locked --extra api --extra model uvicorn redaxa_recognizer.api:create_app --factory --port 8001 --no-access-log
-```
-
-By default startup loads [Fastino's multilingual GLiNER2 PII checkpoint](https://huggingface.co/fastino/gliner2-privacy-filter-PII-multi).
-Allow time for about 1.2 GB of weights on first use. Set `HF_HOME` to choose a
-persistent cache. Set `HF_HUB_OFFLINE=1` after populating it for offline use.
-A load failure stops startup. To run just the rules without installing Torch,
-set `REDAXA_CONFIG=regex-only.json` in your environment and omit `--extra model`.
-In PowerShell use `$env:REDAXA_CONFIG = "regex-only.json"` and clear it with
-`Remove-Item Env:REDAXA_CONFIG` to restore the default.
-
-### Local inspector
-
-From a checkout, run the inspector in place of the API command above. It serves
-the same API and a browser UI at [http://127.0.0.1:8001/](http://127.0.0.1:8001/).
+Use Docker Engine with Compose v2 on Linux or Docker Desktop with Linux
+containers. From the repository root, run
 
 ```sh
-uv run --locked --extra api --extra model python -m devtools
+docker compose up --build -d
+docker compose ps --all
 ```
 
-For a quick start without model weights, use
-`uv run --locked --extra api python -m devtools --rules-only`. This flag
-uses the built-in rules and skips the configuration file. Both commands accept
-`--port 8002` if port 8001 is occupied. No front-end install is required.
+The [Compose service](docker-compose.yml) listens on `127.0.0.1:8001`, leaving
+port 8000 free for Document Processing. On first startup it downloads about
+1.2 GB of [GLiNER2 PII weights](https://huggingface.co/fastino/gliner2-privacy-filter-PII-multi).
+Follow startup with `docker compose logs -f recognizer`. Once the service is
+healthy, open [Swagger UI](http://127.0.0.1:8001/docs) or check
+[`/health`](http://127.0.0.1:8001/health).
 
-The page analyzes a synthetic Dutch example on load. Paste text or open a
-UTF-8 `.txt` or `.md` file and choose **Analyze text** (Ctrl/⌘ + Enter).
-Unedited files preserve their original line endings for offset checks. The
-browser normalizes line endings to LF when editing or pasting.
+The image runs as an unprivileged user with CPU Torch. Stop the service with
+`docker compose down`. The `redaxa-hf` volume keeps the weights for future runs.
 
-- Select a row or highlight for the original label, Unicode range and score.
-  Dotted underlines mark overlapping findings. Click repeatedly to cycle through them.
-- Filter by source or entity type to narrow the list and highlights. The inspector
-  shows the same deduplicated findings as `/v1/detect`. A dash means no model score.
-- Switch masking strategies without running detection again. **Copy** copies
-  the masked output. Display filters never remove entities from the masking policy.
+To skip the model download, put `REDAXA_CONFIG=regex-only.json` in a `.env`
+file at the repository root. Remove that line to restore the model. For offline
+inference with cached weights, set `HF_HUB_OFFLINE=1` in the same file.
+Apply changes with `docker compose up -d`.
 
-The inspector binds to loopback, displays input as plain text and keeps no
-history. Use **Clear** to remove the current text and results. The production API,
-wheel and Docker image omit the inspector.
+For a [custom configuration](#configuration-and-policies), save your JSON as
+`config.json` and add a `docker-compose.override.yml` alongside it in the
+repository root. Compose loads the override automatically on `docker compose up -d`.
 
-### Docker
-
-```sh
-docker build -t redaxa-recognizer .
-docker run --rm -p 127.0.0.1:8001:8001 -v redaxa-hf:/home/redaxa/.cache/huggingface redaxa-recognizer
+```yaml
+services:
+  recognizer:
+    environment:
+      REDAXA_CONFIG: /app/config.json
+    volumes:
+      - ./config.json:/app/config.json:ro
 ```
 
-The image uses the CPU build of Torch and runs as an unprivileged user. Weights
-are cached on the named volume at startup. For a custom configuration, mount
-a readable JSON file at `/app/config.json` and pass `-e REDAXA_CONFIG=/app/config.json`.
-For a rules-only container, pass `-e REDAXA_CONFIG=regex-only.json`.
+To run from source or try the browser inspector, see [Development](#development).
 
 ## HTTP contract
 
@@ -194,6 +175,56 @@ request-size limits. Disable request and response body logging. Detection result
 contain raw sensitive data and even masked outputs may retain identifying context.
 
 ## Development
+
+### Run from source
+
+Stop the Compose service first if it is using port 8001.
+Use Python 3.12 and uv. From the repository root, start a single worker on port
+8001 so Document Processing can continue using port 8000.
+
+```sh
+uv run --locked --extra api --extra model uvicorn redaxa_recognizer.api:create_app --factory --port 8001 --no-access-log
+```
+
+By default startup loads [Fastino's multilingual GLiNER2 PII checkpoint](https://huggingface.co/fastino/gliner2-privacy-filter-PII-multi).
+Allow time for about 1.2 GB of weights on first use. Set `HF_HOME` to choose a
+persistent cache. Set `HF_HUB_OFFLINE=1` after populating it for offline use.
+A load failure stops startup. To run just the rules without installing Torch,
+set `REDAXA_CONFIG=regex-only.json` in your environment and omit `--extra model`.
+In PowerShell use `$env:REDAXA_CONFIG = "regex-only.json"` and clear it with
+`Remove-Item Env:REDAXA_CONFIG` to restore the default.
+
+### Local inspector
+
+From a checkout, run the inspector in place of the API command above. It serves
+the same API and a browser UI at [http://127.0.0.1:8001/](http://127.0.0.1:8001/).
+
+```sh
+uv run --locked --extra api --extra model python -m devtools
+```
+
+For a quick start without model weights, use
+`uv run --locked --extra api python -m devtools --rules-only`. This flag
+uses the built-in rules and skips the configuration file. Both commands accept
+`--port 8002` if port 8001 is occupied. No front-end install is required.
+
+The page analyzes a synthetic Dutch example on load. Paste text or open a
+UTF-8 `.txt` or `.md` file and choose **Analyze text** (Ctrl/⌘ + Enter).
+Unedited files preserve their original line endings for offset checks. The
+browser normalizes line endings to LF when editing or pasting.
+
+- Select a row or highlight for the original label, Unicode range and score.
+  Dotted underlines mark overlapping findings. Click repeatedly to cycle through them.
+- Filter by source or entity type to narrow the list and highlights. The inspector
+  shows the same deduplicated findings as `/v1/detect`. A dash means no model score.
+- Switch masking strategies without running detection again. **Copy** copies
+  the masked output. Display filters never remove entities from the masking policy.
+
+The inspector binds to loopback, displays input as plain text and keeps no
+history. Use **Clear** to remove the current text and results. The production API,
+wheel and Docker image omit the inspector.
+
+### Tests and linting
 
 ```sh
 uv run --locked pytest
