@@ -53,6 +53,14 @@ def test_valid(rule, value):
         ("email", "bad..mail@example.com test@-demo.nl foo@bar foo@bar..nl"),
         ("ip", "256.1.1.1 1.2.3.4.5 12:34:56 2001:db8:::1 1234:xyz 01.2.3.4"),
         ("url", "https:// http://bad..com http://foo.org:67890/ hi.example.nl"),
+        ("bsn", 'trace_id=123456782 {"requestId":"123456782"} ordernummer=123456782'),
+        ("kvk", "KvK-nummer: 00 00 00 00"),
+        ("postal_code", "2048MB elapsed=1000 ms, 1999 na, 8000 on, postcode: 1234 SS"),
+        ("date_of_birth", "DOB 29-02-1900, geboren op 1/2-1980, factuurdatum: 2025-05-01"),
+        ("secrets", "Bearer <redacted> token=TotalTokenCount API_KEY=NOT_A_REAL_API_KEY"),
+        ("secrets", 'password="reset required" wachtwoord: vergeten secret=REDACTED_TOKEN_VALUE'),
+        ("secrets", "api_key=${OPENAI_API_KEY} token=1234567890123456 password=********"),
+        ("secrets", "prompt_tokens=4000 trace_id=abcd1234efgh5678 sk-short"),
     ],
 )
 def test_invalid(rule, text):
@@ -69,8 +77,29 @@ def test_invalid(rule, text):
         ("ip", "ip:192.0.2.1", "192.0.2.1"),
         ("ip", "IP:2001:db8::1", "2001:db8::1"),
         ("url", "[docs](https://example.org/a_(b)).", "https://example.org/a_(b)"),
+        ("bsn", '{"bsn_nr": "12345672"}', "12345672"),
+        ("kvk", "KvK-nummer: 12 34 56 78", "12 34 56 78"),
+        ("date_of_birth", "geboortedatum: 29.02.2000", "29.02.2000"),
+        ("postal_code", '{"postal_code":"2050 MB"}', "2050 MB"),
     ],
 )
 def test_context_is_outside_span(rule, text, value):
     (entity,) = RULES[rule].detect(text)
     assert text[entity.start : entity.end] == value
+
+
+@pytest.mark.parametrize(
+    ("prefix", "raw", "suffix", "label"),
+    [
+        ("Authorization: Bearer ", "TestTokenAbc12345", ".", "ACCESS_TOKEN"),
+        ('{"password":"', r"Fake\" value 42", '"}', "PASSWORD"),
+        ("?client_secret=", "Synthetic42-value", "&page=1", "SECRET"),
+        ("OPENAI_API_KEY=", "sk-proj-synthetic-0123456789", ";", "API_KEY"),
+        ("prompt: ", "ghp_synthetic0123456789abcd", ",", "ACCESS_TOKEN"),
+    ],
+)
+def test_secret_value_only_once(prefix, raw, suffix, label):
+    text = "🍀 " + prefix + raw + suffix
+    (entity,) = RULES["secrets"].detect(text)
+    assert entity.label == label
+    assert entity.value == text[entity.start : entity.end] == raw

@@ -47,7 +47,7 @@ To run from source or try the browser inspector, see [Development](#development)
 ## HTTP contract
 
 Open [Swagger UI](http://127.0.0.1:8001/docs) or check `GET /health` after startup.
-Both POST routes accept JSON with up to 250,000 Unicode code points in `text`.
+The single-text POST routes accept JSON with up to 250,000 Unicode code points in `text`.
 
 ```sh
 curl -s http://127.0.0.1:8001/v1/detect -H 'Content-Type: application/json' -d '{"text":"BSN 123456782"}'
@@ -64,6 +64,63 @@ The model may contribute additional labels.
 `POST /v1/mask` returns only `{"text":"BSN [REDACTED]"}` for the redaction example.
 Omit `strategy` to use the configured default. Invalid requests return 422 and
 detector or masking failures return 503 without the submitted text.
+
+### Batches and policy decisions
+
+The following JSON routes are **internal**. Only the trusted gateway should be
+able to reach them. This service does not authenticate callers. The gateway must
+reject user-supplied policy overrides, select the authorized policy itself and
+enforce body-size limits before JSON parsing. Do not log bodies, raw values or
+decisions. A successful `allow` or `detect` can return the original content.
+
+| POST | Body | Response |
+| --- | --- | --- |
+| `/v1/detect/batch` | `texts`, optional `entities` | `{"results":[{"entities":[...]}]}` |
+| `/v1/mask/batch` | `texts`, optional `entities` and `strategy` | `{"results":[{"text":"..."}]}` |
+| `/v1/guard` | `text`, `target`, optional `destination` (string or null) and `policy` | One SDK v1 decision |
+| `/v1/guard/batch` | Same as guard with `texts` instead of `text` | `{"results":[...]}` of decisions |
+| `/v1/guard/document` | `text` and optional `policy` | `decision` for target `document` and `spans` for human review, without matched values. Denials return no spans. |
+| `/v1/policy/validate` | Policy object directly, not wrapped in `policy` | `{"valid":true}` or HTTP 422 |
+
+Guard requires a nonempty text. Batches take 1–100 nonempty strings, **250,000
+Unicode code points total**. Results follow input order. Each text has its own
+offsets, counts and numbering. Detect/mask use the same selection and masking
+rules as their single counterparts. Invalid input returns 422; processing failure
+returns 503 for the whole call, never partial results. Fail closed on either:
+do not forward the input. A policy denial is a successful decision for one text.
+
+Example `POST /v1/guard` body and response:
+
+```json
+{"text":"BSN 123456782","target":"tool.input","destination":"crm","policy":{"version":1,"policies":[{"name":"deny-id","targets":["tool.input"],"entities":["BSN"],"action":"block"}]}}
+```
+
+```json
+{"action":"block","content":null,"entity_counts":{"BSN":1},"policy_name":"deny-id","reason_code":"policy_denied"}
+```
+
+The SDK default policy is `{"version":1,"policies":[]}`. Both fields have
+these defaults. No SDK installation, policy store or network lookup is needed.
+Policy and rule objects reject extra fields.
+
+- Up to 128 ordered rules. Each requires `name` (1–128 characters), `targets`
+  (1–32 entries) and `action`. Targets: `agent.input`, `agent.output`,
+  `model.input`, `model.output`, `tool.input`, `tool.output`, `memory.read`,
+  `memory.write`, `retrieval.output`, `vectorstore.write`, `subagent.input`,
+  `telemetry`, `document`.
+- `destinations` and `entities` default to the string `"*"` (any), or accept
+  arrays of up to 128 exact, case-sensitive strings. Empty arrays match nothing.
+  Destinations are 1–256 characters, including the request destination when
+  non-null. Entity names are 1–128 characters. `strategy` is `label` (default),
+  `numbered` or `redact`.
+- First matching rule **per finding** wins. Unmatched findings are masked, or
+  redacted for `telemetry`, independently of server masking exclusions and
+  replacements. `block` or `drop` denies the whole text; counts include all
+  findings. Otherwise the strongest action wins (`redact` > `mask` > `detect`
+  > `allow`), with the first finding breaking ties. Only masked/redacted spans
+  participate in unions. Redaction anywhere in a union promotes the winning
+  rule to `redact`. `reason_code` is null on success. No findings means
+  `allow` with policy name `default`.
 
 ### Document Processing handoff
 
@@ -157,11 +214,13 @@ narrows the label and rule sets. Omitted fields use the defaults in
 
 | Rule | Label | Checks |
 | --- | --- | --- |
-| `bsn` | BSN | [11-proef](https://arthurdejong.org/python-stdnum/doc/2.1/stdnum.nl.bsn), nonzero, nine digits or eight with a BSN cue |
-| `postal_code` | POSTAL_CODE | Four digits and two letters, nonzero first digit, reserved pairs and common lowercase word collisions excluded |
+| `secrets` | API_KEY, ACCESS_TOKEN, PASSWORD, SECRET | Assignment fields, Bearer/Basic, selected prefixed tokens and JWT shapes; value only, not field or quotes |
+| `bsn` | BSN | [11-proef](https://arthurdejong.org/python-stdnum/doc/2.1/stdnum.nl.bsn), nonzero, nine digits or eight with a BSN cue; suppress explicit trace, order and similar log ID assignments |
+| `postal_code` | POSTAL_CODE | Four digits and two letters, nonzero first digit; reserved pairs excluded, ambiguous units and common words require a postcode cue |
+| `date_of_birth` | DATE_OF_BIRTH | Dutch/English birth cue and valid ISO or day-first numeric date from 1900 through today |
 | `phone` | PHONE | libphonenumber matching and Dutch region validation, including mobile and international notation |
-| `iban` | IBAN | Dutch format, length and IBAN mod 97 |
-| `kvk` | KVK | [Eight digits](https://www.kvk.nl/over-het-handelsregister/kvk-nummer-alles-wat-je-moet-weten/) with a KVK or Kamer van Koophandel cue |
+| `iban` | IBAN | Dutch format, including nonbreaking spaces, length and IBAN mod 97 |
+| `kvk` | KVK | [Eight digits](https://www.kvk.nl/over-het-handelsregister/kvk-nummer-alles-wat-je-moet-weten/) optionally grouped in pairs with a KVK or Kamer van Koophandel cue, including JSON fields |
 | `btw` | BTW_ID | [Dutch VAT format](https://www.belastingdienst.nl/wps/wcm/connect/nl/btw/content/btw-identificatienummer-en-omzetbelastingnummer) and [legacy or current checksum](https://arthurdejong.org/python-stdnum/doc/2.1/stdnum.nl.btw) |
 | `email` | EMAIL | Common unquoted mailboxes and domain label checks |
 | `url` | URL | HTTP(S) or www prefix, parsed host and port, surrounding punctuation trimmed |
@@ -169,6 +228,9 @@ narrows the label and rule sets. Omitted fields use the defaults in
 
 These checks do not establish assignment or ownership. Model predictions are
 independent of rule validation. Both paths can miss or misclassify information.
+The secret heuristics skip placeholders, short values (under 6 characters for
+passwords or 12 otherwise) and low-diversity values; they are not a credential
+validator. Explicit rule allowlists must include new rules to enable them.
 Evaluate representative Dutch and English samples before relying on masking.
 Keep the unauthenticated service on a trusted network behind access controls and
 request-size limits. Disable request and response body logging. Detection results
@@ -232,6 +294,17 @@ uv run --locked ruff check src tests devtools
 uv run --locked ruff format --check src tests devtools
 node --test devtools/tests/spans.test.mjs
 ```
+
+Run `uv run --locked python tests/test_quality.py` for the synthetic, rules-only
+NL/EN regression set. It prints aggregates only. A true positive must match the
+label and both Unicode offsets exactly. Counts are pooled per language, including
+negative log and prompt cases. These are development examples, not a production
+accuracy estimate. Both remaining misses are birth dates with written month names.
+
+| Language | Cases | Previous F1 | TP / FP / FN | Precision | Recall | F1 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| NL | 22 | 0.485 | 19 / 0 / 1 | 1.000 | 0.950 | 0.974 |
+| EN | 23 | 0.312 | 18 / 0 / 1 | 1.000 | 0.947 | 0.973 |
 
 Set `RUN_MODEL_TESTS=1` and run `uv run --locked --extra model pytest` for the
 checkpoint smoke test, including long-document offsets. The default suite uses

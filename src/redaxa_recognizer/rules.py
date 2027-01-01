@@ -3,6 +3,7 @@
 import re
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
+from datetime import date
 from ipaddress import ip_address
 from urllib.parse import urlsplit
 
@@ -11,6 +12,7 @@ from stdnum import iban
 from stdnum.nl import bsn, btw
 
 from .entities import Detector, Entity
+from .secrets import Secrets
 
 
 def _entity(label: str, start: int, value: str) -> Entity:
@@ -88,50 +90,82 @@ class WebURL:
 
 # Eight-digit BSNs have lost a leading zero and require explicit context.
 _BSN = re.compile(
-    r"(?<!\w)(?P<value>[0-9]{9}|[0-9]{4}[ .-][0-9]{2}[ .-][0-9]{3}"
-    r"|[0-9]{3}[ .-][0-9]{3}[ .-][0-9]{3})(?!\w)"
+    r"(?<!\w)(?P<value>[0-9]{9}|[0-9]{4}[ .\u00a0-][0-9]{2}[ .\u00a0-][0-9]{3}"
+    r"|[0-9]{3}[ .\u00a0-][0-9]{3}[ .\u00a0-][0-9]{3})(?!\w)"
 )
+_NUMBER_CUE = r"""(?:[ \t_-]*(?:nummer|nr\.?|number|no\.?))?["']?[ \t:#=-]*["']?"""
 _SHORT_BSN = re.compile(
-    r"\b(?:bsn|burgerservicenummer)[ \t:=-]*(?P<value>[0-9]{8})(?!\w)", re.IGNORECASE
+    rf"\b(?:bsn|burgerservicenummer){_NUMBER_CUE}(?P<value>[0-9]{{8}})(?!\w)", re.IGNORECASE
+)
+_LOG_NUMBER = re.compile(
+    r"""\b(?:(?:trace|request|order|build|span|session)(?:[_-]?(?:id|nummer|number))?"""
+    r"""|timestamp)["']?[ \t]*[:=][ \t]*["']?$""",
+    re.IGNORECASE,
 )
 
 
 class DutchBSN:
     def detect(self, text: str) -> Iterator[Entity]:
-        for pattern in (_BSN, _SHORT_BSN):
-            yield from PatternDetector("BSN", pattern, bsn.is_valid).detect(text)
+        for match in _BSN.finditer(text):
+            start, value = match.start(), match["value"]
+            # One in eleven arbitrary nine-digit log IDs can pass the 11-proef.
+            if len(value) == 9 and _LOG_NUMBER.search(text, max(0, start - 48), start):
+                continue
+            if bsn.is_valid(value):
+                yield _entity("BSN", start, value)
+        yield from PatternDetector("BSN", _SHORT_BSN, bsn.is_valid).detect(text)
 
 
-def _postcode(value: str) -> bool:
-    # Exclude reserved combinations and common year + lowercase word collisions.
-    return value[-2:].upper() not in {"SA", "SD", "SS"} and value[4:] not in {
-        " in",
-        " is",
-        " en",
-        " de",
-        " te",
-        " op",
-        " om",
-        " of",
-        " to",
-        " at",
-        " by",
-        " as",
-    }
+class DutchPostcode:
+    pattern = re.compile(r"(?<!\w)[1-9][0-9]{3}[ \u00a0]?[A-Za-z]{2}(?!\w)")
+    cue = re.compile(r"""\b(?:post[ _-]?code|postal[ _-]?code)["']?[ \t:=]*["']?$""", re.IGNORECASE)
+    words = re.compile("in|is|en|de|te|op|om|of|to|at|by|as|on|na|nu|er|al|we|it|or|an|be")
+    units = re.compile("MS|NS|US|KB|MB|GB|TB|HZ|PX|MM|CM|KM|KG|OK", re.IGNORECASE)
+
+    def detect(self, text: str) -> Iterator[Entity]:
+        for match in self.pattern.finditer(text):
+            start, value = match.start(), match[0]
+            suffix = value[-2:]
+            if suffix.upper() in {"SA", "SD", "SS"}:
+                continue
+            ambiguous = self.units.fullmatch(suffix) or (
+                len(value) == 7 and self.words.fullmatch(suffix)
+            )
+            if ambiguous and not self.cue.search(text, max(0, start - 32), start):
+                continue
+            yield _entity("POSTAL_CODE", start, value)
+
+
+def _birth_date(value: str) -> bool:
+    first, middle, last = re.split(r"[-./]", value)
+    year, day = (first, last) if len(first) == 4 else (last, first)
+    try:
+        born = date(int(year), int(middle), int(day))
+    except ValueError:
+        return False
+    return 1900 <= born.year and born <= date.today()
 
 
 RULES: dict[str, Detector] = {
+    "secrets": Secrets(),
     "bsn": DutchBSN(),
-    "postal_code": PatternDetector(
-        "POSTAL_CODE",
-        re.compile(r"(?<!\w)(?P<value>[1-9][0-9]{3}[ \u00a0]?[A-Za-z]{2})(?!\w)"),
-        _postcode,
+    "postal_code": DutchPostcode(),
+    "date_of_birth": PatternDetector(
+        "DATE_OF_BIRTH",
+        re.compile(
+            r"""\b(?:geboorte[ _-]?datum|geboren op|dob|date[ _-]?of[ _-]?birth|birth[ _-]?date)"""
+            r"""["']?[ \t:=]*["']?(?P<value>[0-9]{4}-[0-9]{2}-[0-9]{2}"""
+            r"|[0-9]{1,2}(?P<sep>[-./])[0-9]{1,2}(?P=sep)[0-9]{4})(?!\w)",
+            re.IGNORECASE,
+        ),
+        _birth_date,
     ),
     "phone": DutchPhone(),
     "iban": PatternDetector(
         "IBAN",
         re.compile(
-            r"(?<!\w)(?P<value>NL[0-9]{2} ?[A-Z]{4} ?[0-9]{4} ?[0-9]{4} ?[0-9]{2})(?!\w)",
+            r"(?<!\w)(?P<value>NL[0-9]{2}[ \u00a0]?[A-Z]{4}"
+            r"[ \u00a0]?[0-9]{4}[ \u00a0]?[0-9]{4}[ \u00a0]?[0-9]{2})(?!\w)",
             re.IGNORECASE,
         ),
         iban.is_valid,
@@ -139,10 +173,11 @@ RULES: dict[str, Detector] = {
     "kvk": PatternDetector(
         "KVK",
         re.compile(
-            r"\b(?:kvk|kamer van koophandel)(?:[ \t-]*(?:nummer|nr\.?|number|no\.?))?"
-            r"[ \t:#=-]*(?P<value>(?!00000000)[0-9]{8})(?!\w)",
+            rf"\b(?:kvk|kamer van koophandel){_NUMBER_CUE}"
+            r"(?P<value>[0-9]{8}|[0-9]{2}(?:[ \u00a0][0-9]{2}){3})(?!\w)",
             re.IGNORECASE,
         ),
+        lambda value: bool(value.strip("0 \u00a0")),
     ),
     "btw": PatternDetector(
         "BTW_ID",
